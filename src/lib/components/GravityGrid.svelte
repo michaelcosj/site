@@ -23,8 +23,13 @@
 	const TOUCH_HOLD_DELAY_MS = 80; // avoid twitching the grid on quick scroll flicks
 	const TOUCH_HOLD_STRENGTH = 0.65;
 
-	// Cap to ~60fps so 120Hz/144Hz+ displays don't over-render the background
+	// Mobile ambient drift (slow figure-8 well, zero glow, 30fps cap when idle)
+	const AMBIENT_DRIFT_STRENGTH = 0.5;
+	const AMBIENT_DRIFT_PERIOD = 40; // seconds per cycle
+
+	// Cap to ~60fps (30fps during calm mobile ambient drift)
 	const FRAME_INTERVAL = 1000 / 60;
+	const AMBIENT_FRAME_INTERVAL = 1000 / 30;
 
 	type Ripple = {
 		x: number;
@@ -70,6 +75,8 @@
 
 		let activeTouch: { id: number; startX: number; startY: number; moved: boolean } | null = null;
 		let touchHoldTimer: ReturnType<typeof setTimeout> | null = null;
+		let touchHoldActive = false;
+		let driftPhase = 0.4;
 
 		let rafId: number | null = null;
 		let lastTime = 0;
@@ -81,6 +88,21 @@
 
 		function canHover() {
 			return !reducedMotionQuery.matches && !coarsePointerQuery.matches;
+		}
+
+		function canAmbientDrift() {
+			return canAnimate() && coarsePointerQuery.matches;
+		}
+
+		function getDriftPos(phase: number) {
+			const cx = width * 0.5;
+			const cy = height * 0.46;
+			const rx = width * 0.34;
+			const ry = height * 0.3;
+			return {
+				x: cx + rx * Math.sin(phase),
+				y: cy + ry * Math.sin(phase * 1.5 + 0.6)
+			};
 		}
 
 		function rebuildBaseStroke() {
@@ -126,7 +148,17 @@
 			colDirty = new Uint8Array(cols);
 
 			rebuildBaseStroke();
+			if (canAmbientDrift() && !touchHoldActive && gx < -1000) {
+				const p = getDriftPos(driftPhase);
+				gx = p.x;
+				gy = p.y;
+				targetX = p.x;
+				targetY = p.y;
+				strength = AMBIENT_DRIFT_STRENGTH;
+				targetStrength = AMBIENT_DRIFT_STRENGTH;
+			}
 			draw();
+			if (canAmbientDrift()) schedule();
 		}
 
 		function clearTouchHoldTimer() {
@@ -318,8 +350,8 @@
 
 			if (!canAnimate()) return;
 
-			// Subtle localized highlight inside the hover / touch-hold well
-			if (strength > 0.01) {
+			// Subtle localized highlight inside the desktop hover / active touch-hold well (zero glow during ambient drift)
+			if (strength > 0.01 && (canHover() || touchHoldActive)) {
 				const minCol = Math.max(0, Math.floor((gx - RADIUS) / GRID_SIZE));
 				const maxCol = Math.min(cols - 1, Math.ceil((gx + RADIUS) / GRID_SIZE));
 				const minRow = Math.max(0, Math.floor((gy - RADIUS) / GRID_SIZE));
@@ -378,7 +410,9 @@
 				return;
 			}
 
-			if (lastDrawTime && now - lastDrawTime < FRAME_INTERVAL - 1) {
+			const ambientDrifting = canAmbientDrift() && !touchHoldActive && ripples.length === 0;
+			const frameInterval = ambientDrifting ? AMBIENT_FRAME_INTERVAL : FRAME_INTERVAL;
+			if (lastDrawTime && now - lastDrawTime < frameInterval - 1) {
 				rafId = requestAnimationFrame(tick);
 				return;
 			}
@@ -387,8 +421,18 @@
 			const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 1 / 60;
 			lastTime = now;
 
-			const posEase = 1 - Math.exp(-12 * dt);
-			const strengthEase = 1 - Math.exp(-8 * dt);
+			if (canAmbientDrift()) {
+				driftPhase += ((Math.PI * 2) / AMBIENT_DRIFT_PERIOD) * dt;
+				if (!touchHoldActive) {
+					const p = getDriftPos(driftPhase);
+					targetX = p.x;
+					targetY = p.y;
+					targetStrength = AMBIENT_DRIFT_STRENGTH;
+				}
+			}
+
+			const posEase = 1 - Math.exp(-(touchHoldActive || canHover() ? 12 : 4) * dt);
+			const strengthEase = 1 - Math.exp(-(canAmbientDrift() && !touchHoldActive ? 6 : 8) * dt);
 
 			gx += (targetX - gx) * posEase;
 			gy += (targetY - gy) * posEase;
@@ -404,6 +448,7 @@
 			draw();
 
 			const settled =
+				!canAmbientDrift() &&
 				ripples.length === 0 &&
 				Math.abs(targetX - gx) < 0.1 &&
 				Math.abs(targetY - gy) < 0.1 &&
@@ -456,8 +501,9 @@
 					) {
 						activeTouch.moved = true;
 						clearTouchHoldTimer();
-						if (targetStrength > 0) {
-							targetStrength = 0;
+						if (touchHoldActive) {
+							touchHoldActive = false;
+							if (!canAmbientDrift()) targetStrength = 0;
 							schedule();
 						}
 					}
@@ -488,8 +534,11 @@
 				touchHoldTimer = setTimeout(() => {
 					touchHoldTimer = null;
 					if (!activeTouch || activeTouch.id !== id || activeTouch.moved || !canAnimate()) return;
-					gx = x;
-					gy = y;
+					touchHoldActive = true;
+					if (gx < -1000) {
+						gx = x;
+						gy = y;
+					}
 					targetX = x;
 					targetY = y;
 					targetStrength = TOUCH_HOLD_STRENGTH;
@@ -505,8 +554,9 @@
 			const wasTap = !activeTouch.moved;
 			activeTouch = null;
 			clearTouchHoldTimer();
-			if (targetStrength > 0) {
-				targetStrength = 0;
+			if (touchHoldActive) {
+				touchHoldActive = false;
+				if (!canAmbientDrift()) targetStrength = 0;
 				schedule();
 			}
 			if (wasTap && canAnimate()) {
@@ -518,15 +568,16 @@
 			if (e.pointerType !== 'touch' || !activeTouch || activeTouch.id !== e.pointerId) return;
 			activeTouch = null;
 			clearTouchHoldTimer();
-			if (targetStrength > 0) {
-				targetStrength = 0;
+			if (touchHoldActive) {
+				touchHoldActive = false;
+				if (!canAmbientDrift()) targetStrength = 0;
 				schedule();
 			}
 		}
 
 		function onPointerLeave() {
 			pointerActive = false;
-			targetStrength = 0;
+			if (!canAmbientDrift()) targetStrength = 0;
 			schedule();
 		}
 
@@ -534,13 +585,14 @@
 			if (document.hidden) {
 				clearTouchHoldTimer();
 				activeTouch = null;
+				touchHoldActive = false;
 				if (rafId !== null) {
 					cancelAnimationFrame(rafId);
 					rafId = null;
 					lastTime = 0;
 					lastDrawTime = 0;
 				}
-			} else if (!document.hidden && (ripples.length > 0 || strength > 0.002)) {
+			} else if (!document.hidden && (canAmbientDrift() || ripples.length > 0 || strength > 0.002)) {
 				schedule();
 			}
 		}
@@ -550,6 +602,7 @@
 			if (!canAnimate()) {
 				clearTouchHoldTimer();
 				activeTouch = null;
+				touchHoldActive = false;
 				if (rafId !== null) {
 					cancelAnimationFrame(rafId);
 					rafId = null;
@@ -557,6 +610,13 @@
 				strength = 0;
 				targetStrength = 0;
 				ripples = [];
+			} else if (canAmbientDrift()) {
+				if (gx < -1000) {
+					const p = getDriftPos(driftPhase);
+					gx = p.x;
+					gy = p.y;
+				}
+				schedule();
 			} else if (!canHover() && !activeTouch) {
 				strength = 0;
 				targetStrength = 0;
