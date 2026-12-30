@@ -23,6 +23,6 @@ function loadPosts(): Post[] {
 	);
 }
 
-export const getPosts = prerender(() => loadPosts());
+export const getPosts = prerender(() => loadPosts(), { dynamic: true });
 
-export const getRecentPosts = prerender(() => loadPosts().slice(0, 5));
+export const getRecentPosts = prerender(() => loadPosts().slice(0, 5), { dynamic: true });
