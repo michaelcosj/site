@@ -1,23 +1,17 @@
 <script lang="ts">
-  import { page } from "$app/stores";
+  import { page } from '$app/state';
   import Link from "./Link.svelte";
 
   const menu = [
-    {
-      name: "home",
-      url: "/",
-    },
-    {
-      name: "posts",
-      url: "/posts",
-    },
+    { name: "home", url: "/" },
+    { name: "posts", url: "/posts" },
     {
       name: "résumé",
-      url: "https://docs.google.com/document/d/180MGBbKc6LWLr-bblsE9dHQsBBTksyAWefq3NtBR0tI/edit?usp=sharing",
+      url: "https://docs.google.com/document/d/1JXvosqRWlaBmgpYAruUJFs_ut1IVot27buKxPMkf-4Q/edit?usp=sharing",
     },
   ];
 
-  let isPostPage = $derived($page.url.pathname.includes("posts"));
+  let isPostPage = $derived(page.url.pathname.includes("posts"));
   let isHomePage = $derived(!isPostPage);
 </script>
 
@@ -39,8 +33,7 @@
           <Link
             href={item.url}
             text={item.name}
-            underline={(isPostPage && item.name === "posts") ||
-              (isHomePage && item.name === "home")}
+            underline={isPostPage && item.name === "posts" || isHomePage && item.name === "home"}
           />
         </li>
         {#if i + 1 !== menu.length}

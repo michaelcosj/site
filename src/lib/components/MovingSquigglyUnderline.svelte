@@ -1,29 +1,32 @@
 <script lang="ts">
-	import { onMount } from "svelte";
-	import Squiggly from "./Squiggly.svelte";
-
-  let squiggly: HTMLDivElement | undefined = $state(undefined)
-
-  onMount(() => {
-    let transform = 0
-
-    function frame() {
-      transform -= 0.150
-      if (transform <= -96) {
-        transform += 96
-      }
-      if (squiggly) {
-        squiggly.style.transform = `translateX(${transform}px)`
-      }
-    }
-
-    setInterval(frame, 1)
-  })
+	import Squiggly from './Squiggly.svelte';
 </script>
 
-<div class="overflow-hidden m-0">
-  <div class="w-max flex squiggly" bind:this={squiggly}>
-    <Squiggly/>
-    <Squiggly/>
-  </div>
+<div class="m-0 overflow-hidden">
+	<div class="squiggly flex w-max">
+		<Squiggly />
+		<Squiggly />
+	</div>
 </div>
+
+<style>
+	.squiggly {
+		animation: squiggly-scroll 2.5s linear infinite;
+		will-change: transform;
+	}
+
+	@keyframes squiggly-scroll {
+		from {
+			transform: translate3d(0, 0, 0);
+		}
+		to {
+			transform: translate3d(-96px, 0, 0);
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.squiggly {
+			animation: none;
+		}
+	}
+</style>
