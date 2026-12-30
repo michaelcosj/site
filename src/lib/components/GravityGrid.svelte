@@ -11,10 +11,17 @@
 	const MASS = 750;
 	const SOFTENING = 2400;
 
-	// Click gravitational-wave ripple
+	// Click gravitational-wave ripple (desktop)
 	const RIPPLE_SPEED = 560; // px/s
 	const RIPPLE_BAND = 72; // half-width of the wavefront ring
 	const RIPPLE_AMP = 5.5; // peak radial displacement in px
+
+	// Tuned mobile/touch ripple (softer, tighter, quicker falloff)
+	const MOBILE_RIPPLE_BAND = 52;
+	const MOBILE_RIPPLE_AMP = 3.8;
+	const TOUCH_MOVE_THRESHOLD = 10; // px before treating gesture as scroll
+	const TOUCH_HOLD_DELAY_MS = 80; // avoid twitching the grid on quick scroll flicks
+	const TOUCH_HOLD_STRENGTH = 0.65;
 
 	// Cap to ~60fps so 120Hz/144Hz+ displays don't over-render the background
 	const FRAME_INTERVAL = 1000 / 60;
@@ -24,6 +31,9 @@
 		y: number;
 		radius: number;
 		maxRadius: number;
+		band: number;
+		amp: number;
+		mobile: boolean;
 	};
 
 	onMount(() => {
@@ -57,6 +67,9 @@
 		let pointerActive = false;
 
 		let ripples: Ripple[] = [];
+
+		let activeTouch: { id: number; startX: number; startY: number; moved: boolean } | null = null;
+		let touchHoldTimer: ReturnType<typeof setTimeout> | null = null;
 
 		let rafId: number | null = null;
 		let lastTime = 0;
@@ -116,13 +129,20 @@
 			draw();
 		}
 
+		function clearTouchHoldTimer() {
+			if (touchHoldTimer !== null) {
+				clearTimeout(touchHoldTimer);
+				touchHoldTimer = null;
+			}
+		}
+
 		function computeGrid() {
 			resetRestPositions();
 
-			const hoverActive = strength > 0.002 && canHover();
+			const wellActive = strength > 0.002 && canAnimate();
 			const hasRipples = ripples.length > 0 && canAnimate();
 
-			if (hoverActive) {
+			if (wellActive) {
 				const effMass = MASS * strength;
 				const minC = Math.max(0, Math.floor((gx - RADIUS) / GRID_SIZE));
 				const maxC = Math.min(cols - 1, Math.ceil((gx + RADIUS) / GRID_SIZE));
@@ -153,11 +173,12 @@
 			if (hasRipples) {
 				for (let i = 0; i < ripples.length; i++) {
 					const rip = ripples[i];
-					const outerR = rip.radius + RIPPLE_BAND;
-					const innerR = Math.max(0, rip.radius - RIPPLE_BAND);
+					const outerR = rip.radius + rip.band;
+					const innerR = Math.max(0, rip.radius - rip.band);
 					const outerRSq = outerR * outerR;
 					const innerRSq = innerR * innerR;
-					const fade = Math.max(0, 1 - rip.radius / rip.maxRadius);
+					const rawFade = Math.max(0, 1 - rip.radius / rip.maxRadius);
+					const fade = rip.mobile ? rawFade * rawFade : rawFade;
 					if (fade <= 0.005) continue;
 
 					const minC = Math.max(0, Math.floor((rip.x - outerR) / GRID_SIZE));
@@ -177,8 +198,8 @@
 							if (distSq >= outerRSq || distSq <= innerRSq || distSq < 0.001) continue;
 
 							const dist = Math.sqrt(distSq);
-							const u = (dist - rip.radius) / RIPPLE_BAND;
-							const disp = RIPPLE_AMP * Math.exp(-u * u * 4.5) * fade;
+							const u = (dist - rip.radius) / rip.band;
+							const disp = rip.amp * Math.exp(-u * u * 4.5) * fade;
 							const inv = disp / dist;
 							const idx = off + c;
 							xs[idx] += rx * inv;
@@ -297,8 +318,8 @@
 
 			if (!canAnimate()) return;
 
-			// Subtle localized highlight inside the hover well
-			if (strength > 0.01 && canHover()) {
+			// Subtle localized highlight inside the hover / touch-hold well
+			if (strength > 0.01) {
 				const minCol = Math.max(0, Math.floor((gx - RADIUS) / GRID_SIZE));
 				const maxCol = Math.min(cols - 1, Math.ceil((gx + RADIUS) / GRID_SIZE));
 				const minRow = Math.max(0, Math.floor((gy - RADIUS) / GRID_SIZE));
@@ -322,12 +343,14 @@
 			// Brighter white/ink ring illuminating only the grid segments inside each ripple band
 			for (let i = 0; i < ripples.length; i++) {
 				const rip = ripples[i];
-				const outerR = rip.radius + RIPPLE_BAND;
-				const innerR = Math.max(0, rip.radius - RIPPLE_BAND);
-				const fade = Math.max(0, 1 - rip.radius / rip.maxRadius);
+				const outerR = rip.radius + rip.band;
+				const innerR = Math.max(0, rip.radius - rip.band);
+				const rawFade = Math.max(0, 1 - rip.radius / rip.maxRadius);
+				const fade = rip.mobile ? rawFade * rawFade : rawFade;
 				if (fade <= 0.005 || outerR <= 1) continue;
 
-				const peakAlpha = (isDark ? 0.36 : 0.24) * fade;
+				const maxAlpha = rip.mobile ? (isDark ? 0.22 : 0.16) : isDark ? 0.36 : 0.24;
+				const peakAlpha = maxAlpha * fade;
 				const rgb = isDark ? '255, 255, 255' : '0, 0, 0';
 				const grad = ctx.createRadialGradient(rip.x, rip.y, innerR, rip.x, rip.y, outerR);
 				const midStop = (rip.radius - innerR) / Math.max(1, outerR - innerR);
@@ -373,7 +396,7 @@
 
 			for (let i = ripples.length - 1; i >= 0; i--) {
 				ripples[i].radius += RIPPLE_SPEED * dt;
-				if (ripples[i].radius - RIPPLE_BAND > ripples[i].maxRadius) {
+				if (ripples[i].radius - ripples[i].band > ripples[i].maxRadius) {
 					ripples.splice(i, 1);
 				}
 			}
@@ -407,8 +430,41 @@
 			}
 		}
 
+		function spawnRipple(x: number, y: number, mobile: boolean) {
+			const band = mobile ? MOBILE_RIPPLE_BAND : RIPPLE_BAND;
+			const amp = mobile ? MOBILE_RIPPLE_AMP : RIPPLE_AMP;
+			const maxX = Math.max(x, width - x);
+			const maxY = Math.max(y, height - y);
+			ripples.push({
+				x,
+				y,
+				radius: 0,
+				maxRadius: Math.hypot(maxX, maxY) + band,
+				band,
+				amp,
+				mobile
+			});
+			schedule();
+		}
+
 		function onPointerMove(e: PointerEvent) {
-			if (e.pointerType === 'touch' || !canHover()) return;
+			if (e.pointerType === 'touch') {
+				if (activeTouch && activeTouch.id === e.pointerId && !activeTouch.moved) {
+					if (
+						Math.hypot(e.clientX - activeTouch.startX, e.clientY - activeTouch.startY) >
+						TOUCH_MOVE_THRESHOLD
+					) {
+						activeTouch.moved = true;
+						clearTouchHoldTimer();
+						if (targetStrength > 0) {
+							targetStrength = 0;
+							schedule();
+						}
+					}
+				}
+				return;
+			}
+			if (!canHover()) return;
 			if (!pointerActive) {
 				gx = e.clientX;
 				gy = e.clientY;
@@ -422,15 +478,50 @@
 
 		function onPointerDown(e: PointerEvent) {
 			if (!canAnimate()) return;
-			const maxX = Math.max(e.clientX, width - e.clientX);
-			const maxY = Math.max(e.clientY, height - e.clientY);
-			ripples.push({
-				x: e.clientX,
-				y: e.clientY,
-				radius: 0,
-				maxRadius: Math.hypot(maxX, maxY) + RIPPLE_BAND
-			});
-			schedule();
+			if (e.pointerType === 'touch') {
+				clearTouchHoldTimer();
+				activeTouch = { id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
+				const x = e.clientX;
+				const y = e.clientY;
+				const id = e.pointerId;
+				// Gently bend the grid only if the finger stays still past a brief hold delay
+				touchHoldTimer = setTimeout(() => {
+					touchHoldTimer = null;
+					if (!activeTouch || activeTouch.id !== id || activeTouch.moved || !canAnimate()) return;
+					gx = x;
+					gy = y;
+					targetX = x;
+					targetY = y;
+					targetStrength = TOUCH_HOLD_STRENGTH;
+					schedule();
+				}, TOUCH_HOLD_DELAY_MS);
+				return;
+			}
+			spawnRipple(e.clientX, e.clientY, false);
+		}
+
+		function onPointerUp(e: PointerEvent) {
+			if (e.pointerType !== 'touch' || !activeTouch || activeTouch.id !== e.pointerId) return;
+			const wasTap = !activeTouch.moved;
+			activeTouch = null;
+			clearTouchHoldTimer();
+			if (targetStrength > 0) {
+				targetStrength = 0;
+				schedule();
+			}
+			if (wasTap && canAnimate()) {
+				spawnRipple(e.clientX, e.clientY, true);
+			}
+		}
+
+		function onPointerCancel(e: PointerEvent) {
+			if (e.pointerType !== 'touch' || !activeTouch || activeTouch.id !== e.pointerId) return;
+			activeTouch = null;
+			clearTouchHoldTimer();
+			if (targetStrength > 0) {
+				targetStrength = 0;
+				schedule();
+			}
 		}
 
 		function onPointerLeave() {
@@ -440,11 +531,15 @@
 		}
 
 		function onVisibilityChange() {
-			if (document.hidden && rafId !== null) {
-				cancelAnimationFrame(rafId);
-				rafId = null;
-				lastTime = 0;
-				lastDrawTime = 0;
+			if (document.hidden) {
+				clearTouchHoldTimer();
+				activeTouch = null;
+				if (rafId !== null) {
+					cancelAnimationFrame(rafId);
+					rafId = null;
+					lastTime = 0;
+					lastDrawTime = 0;
+				}
 			} else if (!document.hidden && (ripples.length > 0 || strength > 0.002)) {
 				schedule();
 			}
@@ -453,6 +548,8 @@
 		function onThemeOrMotionChange() {
 			rebuildBaseStroke();
 			if (!canAnimate()) {
+				clearTouchHoldTimer();
+				activeTouch = null;
 				if (rafId !== null) {
 					cancelAnimationFrame(rafId);
 					rafId = null;
@@ -460,7 +557,7 @@
 				strength = 0;
 				targetStrength = 0;
 				ripples = [];
-			} else if (!canHover()) {
+			} else if (!canHover() && !activeTouch) {
 				strength = 0;
 				targetStrength = 0;
 			}
@@ -472,6 +569,8 @@
 		window.addEventListener('resize', resize, { passive: true });
 		window.addEventListener('pointermove', onPointerMove, { passive: true });
 		window.addEventListener('pointerdown', onPointerDown, { passive: true });
+		window.addEventListener('pointerup', onPointerUp, { passive: true });
+		window.addEventListener('pointercancel', onPointerCancel, { passive: true });
 		document.documentElement.addEventListener('pointerleave', onPointerLeave, { passive: true });
 		document.addEventListener('visibilitychange', onVisibilityChange);
 		darkQuery.addEventListener('change', onThemeOrMotionChange);
@@ -479,10 +578,13 @@
 		coarsePointerQuery.addEventListener('change', onThemeOrMotionChange);
 
 		return () => {
+			clearTouchHoldTimer();
 			if (rafId !== null) cancelAnimationFrame(rafId);
 			window.removeEventListener('resize', resize);
 			window.removeEventListener('pointermove', onPointerMove);
 			window.removeEventListener('pointerdown', onPointerDown);
+			window.removeEventListener('pointerup', onPointerUp);
+			window.removeEventListener('pointercancel', onPointerCancel);
 			document.documentElement.removeEventListener('pointerleave', onPointerLeave);
 			document.removeEventListener('visibilitychange', onVisibilityChange);
 			darkQuery.removeEventListener('change', onThemeOrMotionChange);
