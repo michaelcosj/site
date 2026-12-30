@@ -1,7 +1,7 @@
 <script lang="ts">
   import "../../../lib/prism-themes/prism-gruvbox-dark.css"
 
-  import { formatDate } from "$lib/utils";
+  import { formatDate } from "#lib/utils.ts";
   import type { PageData } from "./$types";
 
   interface Props {

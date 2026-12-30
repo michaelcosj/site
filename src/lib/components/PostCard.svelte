@@ -1,6 +1,6 @@
 <script lang="ts">
-  import type { Post } from "$lib/types";
-  import { formatDate } from "$lib/utils";
+  import type { Post } from "#lib/types.ts";
+  import { formatDate } from "#lib/utils.ts";
 
   interface Props {
     post: Post;

@@ -1,17 +1,12 @@
 <script lang="ts">
-  import { projects, title, socials, subtitle } from "$lib/config";
-  import ProjectCard from "$lib/components/ProjectCard.svelte";
-  import Link from "$lib/components/Link.svelte";
-  import PostCard from "$lib/components/PostCard.svelte";
-  import type { PageData } from "./$types";
-  import MovingSquigglyUnderline from "$lib/components/MovingSquigglyUnderline.svelte";
-  
+  import { projects, title, socials, subtitle } from "#lib/config.ts";
+  import ProjectCard from "#lib/components/ProjectCard.svelte";
+  import Link from "#lib/components/Link.svelte";
+  import PostCard from "#lib/components/PostCard.svelte";
+  import { getRecentPosts } from "#lib/posts.remote.ts";
+  import MovingSquigglyUnderline from "#lib/components/MovingSquigglyUnderline.svelte";
 
-  interface Props {
-    data: PageData;
-  }
-
-  let { data }: Props = $props();
+  const recentPosts = await getRecentPosts();
 </script>
 
 <svelte:head>
@@ -45,13 +40,13 @@
 
   <div class="flex flex-col gap-12">
     <!-- posts -->
-    {#if data.recentPosts.length > 0}
+    {#if recentPosts.length > 0}
       <div class="flex flex-col gap-4">
         <Link href="/posts">
           <p class="font-bold">posts &UpperRightArrow;</p>
         </Link>
         <div class="flex flex-col gap-8">
-          {#each data.recentPosts as post}
+          {#each recentPosts as post}
             <PostCard {post} />
           {/each}
         </div>

@@ -1,4 +1,4 @@
-import { dev } from "$app/environment";
+import { dev } from "$app/env";
 
 export const title = "Michael's website";
 export const subtitle = "Michael's personal corner of the web";
@@ -33,10 +33,7 @@ export const projects = [
 ];
 
 export const socials = [
-	{
-		name: "github",
-		url: "https://github.com/michaelcosj",
-	},
+	{ name: "github", url: "https://github.com/michaelcosj" },
 	{
 		name: "linkedIn",
 		url: "https://www.linkedin.com/in/michael-osajeh-331995234/",
