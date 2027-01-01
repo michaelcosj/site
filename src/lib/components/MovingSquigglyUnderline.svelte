@@ -2,7 +2,8 @@
 	import Squiggly from './Squiggly.svelte';
 </script>
 
-<div class="m-0 overflow-hidden">
+<!-- w-0 min-w-full: fill the parent, but do not let the wave set its width -->
+<div class="m-0 w-0 min-w-full overflow-hidden">
 	<div class="squiggly flex w-max">
 		<Squiggly />
 		<Squiggly />

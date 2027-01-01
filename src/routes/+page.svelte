@@ -17,7 +17,7 @@
 <section>
   <div class="pb-12">
     <!-- heading -->
-    <div class="pb-5 max-w-[300px]">
+    <div class="w-fit pb-5">
       <h1 class="mono text-4xl font-black text-nowrap">Michael Osajeh</h1>
       <MovingSquigglyUnderline/>
     </div>
