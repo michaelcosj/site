@@ -27,6 +27,12 @@
 	const RIPPLE_MIN_FADE = 0.05;
 	const MAX_RIPPLES = 4;
 
+	// Press-and-hold charges the ripple linearly until CHARGE_MS; it fires on release
+	const CHARGE_MS = 1500;
+	const CHARGE_AMP_BOOST = 2; // full charge: 3x displacement
+	const CHARGE_GLOW_BOOST = 0.5; // full charge: 1.5x ring brightness
+	const CHARGE_WELL_BOOST = 1; // full charge: 2x well depth, shows the charge building
+
 	// Cap to ~60fps so 120Hz/144Hz+ displays don't over-render the background
 	const FRAME_INTERVAL = 1000 / 60;
 
@@ -37,6 +43,7 @@
 		maxRadius: number;
 		band: number;
 		amp: number;
+		glow: number;
 		mobile: boolean;
 	};
 
@@ -84,12 +91,20 @@
 		let activeTouch: { id: number; startX: number; startY: number; moved: boolean } | null = null;
 		let touchHoldTimer: ReturnType<typeof setTimeout> | null = null;
 
+		let holdStart: number | null = null;
+
 		let rafId: number | null = null;
 		let lastTime = 0;
 		let lastDrawTime = 0;
 
 		function canAnimate() {
 			return !reducedMotionQuery.matches && !document.hidden;
+		}
+
+		// 0 when not pressed, rising to 1 at full charge
+		function holdCharge() {
+			if (holdStart === null) return 0;
+			return Math.min(1, (performance.now() - holdStart) / CHARGE_MS);
 		}
 
 		function canHover() {
@@ -402,7 +417,7 @@
 				if (outerR <= 1) continue;
 
 				const maxAlpha = rip.mobile ? (isDark ? 0.22 : 0.16) : isDark ? 0.36 : 0.24;
-				const peakAlpha = maxAlpha * fade;
+				const peakAlpha = maxAlpha * fade * rip.glow;
 				const rgb = isDark ? '255, 255, 255' : '0, 0, 0';
 				const grad = ctx.createRadialGradient(rip.x, rip.y, innerR, rip.x, rip.y, outerR);
 				const midStop = (rip.radius - innerR) / Math.max(1, outerR - innerR);
@@ -444,7 +459,9 @@
 
 			gx += (targetX - gx) * posEase;
 			gy += (targetY - gy) * posEase;
-			strength += (targetStrength - strength) * strengthEase;
+			const charge = holdCharge();
+			const wellStrength = targetStrength * (1 + CHARGE_WELL_BOOST * charge);
+			strength += (wellStrength - strength) * strengthEase;
 
 			for (let i = ripples.length - 1; i >= 0; i--) {
 				ripples[i].radius += RIPPLE_SPEED * dt;
@@ -457,14 +474,15 @@
 
 			const settled =
 				ripples.length === 0 &&
+				(holdStart === null || charge === 1) &&
 				Math.abs(targetX - gx) < 0.1 &&
 				Math.abs(targetY - gy) < 0.1 &&
-				Math.abs(targetStrength - strength) < 0.002;
+				Math.abs(wellStrength - strength) < 0.002;
 
 			if (settled) {
 				gx = targetX;
 				gy = targetY;
-				strength = targetStrength;
+				strength = wellStrength;
 				draw();
 				rafId = null;
 				lastTime = 0;
@@ -482,9 +500,9 @@
 			}
 		}
 
-		function spawnRipple(x: number, y: number, mobile: boolean) {
+		function spawnRipple(x: number, y: number, mobile: boolean, charge = 0) {
 			const band = mobile ? MOBILE_RIPPLE_BAND : RIPPLE_BAND;
-			const amp = mobile ? MOBILE_RIPPLE_AMP : RIPPLE_AMP;
+			const amp = (mobile ? MOBILE_RIPPLE_AMP : RIPPLE_AMP) * (1 + CHARGE_AMP_BOOST * charge);
 			const maxX = Math.max(x, width - x);
 			const maxY = Math.max(y, height - y);
 			if (ripples.length >= MAX_RIPPLES) ripples.shift();
@@ -495,6 +513,7 @@
 				maxRadius: Math.hypot(maxX, maxY) + band,
 				band,
 				amp,
+				glow: 1 + CHARGE_GLOW_BOOST * charge,
 				mobile
 			});
 			schedule();
@@ -508,6 +527,7 @@
 						TOUCH_MOVE_THRESHOLD
 					) {
 						activeTouch.moved = true;
+						holdStart = null;
 						clearTouchHoldTimer();
 						if (targetStrength > 0) {
 							targetStrength = 0;
@@ -517,6 +537,8 @@
 				}
 				return;
 			}
+			// The release can get lost, e.g. to a context menu
+			if (e.buttons === 0) holdStart = null;
 			if (!canHover()) return;
 			if (!pointerActive) {
 				gx = e.clientX;
@@ -533,6 +555,7 @@
 			if (!canAnimate()) return;
 			if (e.pointerType === 'touch') {
 				clearTouchHoldTimer();
+				holdStart = performance.now();
 				activeTouch = { id: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false };
 				const x = e.clientX;
 				const y = e.clientY;
@@ -550,11 +573,26 @@
 				}, TOUCH_HOLD_DELAY_MS);
 				return;
 			}
-			spawnRipple(e.clientX, e.clientY, false);
+			// Other buttons open menus or scroll, so they do not charge
+			if (e.button !== 0) {
+				spawnRipple(e.clientX, e.clientY, false);
+				return;
+			}
+			holdStart = performance.now();
+			schedule();
 		}
 
 		function onPointerUp(e: PointerEvent) {
-			if (e.pointerType !== 'touch' || !activeTouch || activeTouch.id !== e.pointerId) return;
+			if (e.pointerType !== 'touch') {
+				if (holdStart === null) return;
+				const charge = holdCharge();
+				holdStart = null;
+				if (canAnimate()) spawnRipple(e.clientX, e.clientY, false, charge);
+				return;
+			}
+			if (!activeTouch || activeTouch.id !== e.pointerId) return;
+			const charge = holdCharge();
+			holdStart = null;
 			const wasTap = !activeTouch.moved;
 			activeTouch = null;
 			clearTouchHoldTimer();
@@ -563,12 +601,18 @@
 				schedule();
 			}
 			if (wasTap && canAnimate()) {
-				spawnRipple(e.clientX, e.clientY, true);
+				spawnRipple(e.clientX, e.clientY, true, charge);
 			}
 		}
 
 		function onPointerCancel(e: PointerEvent) {
-			if (e.pointerType !== 'touch' || !activeTouch || activeTouch.id !== e.pointerId) return;
+			if (e.pointerType !== 'touch') {
+				holdStart = null;
+				schedule();
+				return;
+			}
+			if (!activeTouch || activeTouch.id !== e.pointerId) return;
+			holdStart = null;
 			activeTouch = null;
 			clearTouchHoldTimer();
 			if (targetStrength > 0) {
@@ -579,12 +623,14 @@
 
 		function onPointerLeave() {
 			pointerActive = false;
+			holdStart = null;
 			targetStrength = 0;
 			schedule();
 		}
 
 		function onVisibilityChange() {
 			if (document.hidden) {
+				holdStart = null;
 				clearTouchHoldTimer();
 				activeTouch = null;
 				if (rafId !== null) {
@@ -601,6 +647,7 @@
 		function onThemeOrMotionChange() {
 			rebuildBaseStroke();
 			if (!canAnimate()) {
+				holdStart = null;
 				clearTouchHoldTimer();
 				activeTouch = null;
 				if (rafId !== null) {
