@@ -23,6 +23,10 @@
 	const TOUCH_HOLD_DELAY_MS = 80; // avoid twitching the grid on quick scroll flicks
 	const TOUCH_HOLD_STRENGTH = 0.65;
 
+	// Each live ripple redraws a large area, so end faint ones early and limit how many overlap
+	const RIPPLE_MIN_FADE = 0.05;
+	const MAX_RIPPLES = 4;
+
 	// Cap to ~60fps so 120Hz/144Hz+ displays don't over-render the background
 	const FRAME_INTERVAL = 1000 / 60;
 
@@ -35,6 +39,14 @@
 		amp: number;
 		mobile: boolean;
 	};
+
+	// Redraw area in device pixels
+	type Region = { x0: number; y0: number; x1: number; y1: number };
+
+	function rippleFade(rip: Ripple) {
+		const rawFade = Math.max(0, 1 - rip.radius / rip.maxRadius);
+		return rip.mobile ? rawFade * rawFade : rawFade;
+	}
 
 	onMount(() => {
 		if (!canvas) return;
@@ -67,6 +79,7 @@
 		let pointerActive = false;
 
 		let ripples: Ripple[] = [];
+		let prevRegion: Region | null = null;
 
 		let activeTouch: { id: number; startX: number; startY: number; moved: boolean } | null = null;
 		let touchHoldTimer: ReturnType<typeof setTimeout> | null = null;
@@ -126,7 +139,7 @@
 			colDirty = new Uint8Array(cols);
 
 			rebuildBaseStroke();
-			draw();
+			draw(true);
 		}
 
 		function clearTouchHoldTimer() {
@@ -177,9 +190,7 @@
 					const innerR = Math.max(0, rip.radius - rip.band);
 					const outerRSq = outerR * outerR;
 					const innerRSq = innerR * innerR;
-					const rawFade = Math.max(0, 1 - rip.radius / rip.maxRadius);
-					const fade = rip.mobile ? rawFade * rawFade : rawFade;
-					if (fade <= 0.005) continue;
+					const fade = rippleFade(rip);
 
 					const minC = Math.max(0, Math.floor((rip.x - outerR) / GRID_SIZE));
 					const maxC = Math.min(cols - 1, Math.ceil((rip.x + outerR) / GRID_SIZE));
@@ -302,52 +313,93 @@
 			}
 		}
 
-		function draw() {
+		// Bounding box of everything currently displaced, or null when the grid is at rest
+		function activeRegion(): Region | null {
+			if (!canvas || !canAnimate()) return null;
+			let x0 = Infinity;
+			let y0 = Infinity;
+			let x1 = -Infinity;
+			let y1 = -Infinity;
+			const include = (x: number, y: number, r: number) => {
+				x0 = Math.min(x0, x - r);
+				y0 = Math.min(y0, y - r);
+				x1 = Math.max(x1, x + r);
+				y1 = Math.max(y1, y + r);
+			};
+			// A displaced intersection also bends the line segments up to one cell away
+			const pad = GRID_SIZE * 1.5;
+			if (strength > 0.002) include(gx, gy, RADIUS + pad);
+			for (const rip of ripples) include(rip.x, rip.y, rip.radius + rip.band + pad);
+
+			const region = {
+				x0: Math.max(0, Math.floor(x0 * dpr)),
+				y0: Math.max(0, Math.floor(y0 * dpr)),
+				x1: Math.min(canvas.width, Math.ceil(x1 * dpr)),
+				y1: Math.min(canvas.height, Math.ceil(y1 * dpr))
+			};
+			return region.x1 > region.x0 && region.y1 > region.y0 ? region : null;
+		}
+
+		// Redraws only what moved since the last frame, unless `full` is set
+		function draw(full = false) {
+			if (!ctx || !canvas) return;
+			const current = activeRegion();
+			let region: Region | null;
+			if (full) {
+				region = { x0: 0, y0: 0, x1: canvas.width, y1: canvas.height };
+			} else if (current && prevRegion) {
+				region = {
+					x0: Math.min(current.x0, prevRegion.x0),
+					y0: Math.min(current.y0, prevRegion.y0),
+					x1: Math.max(current.x1, prevRegion.x1),
+					y1: Math.max(current.y1, prevRegion.y1)
+				};
+			} else {
+				region = current ?? prevRegion;
+			}
+			prevRegion = current;
+			if (!region) return;
+
+			ctx.save();
+			// Clip on whole device pixels: a fractional edge would leave visible seams
+			ctx.setTransform(1, 0, 0, 1, 0, 0);
+			ctx.beginPath();
+			ctx.rect(region.x0, region.y0, region.x1 - region.x0, region.y1 - region.y0);
+			ctx.clip();
+			ctx.clearRect(region.x0, region.y0, region.x1 - region.x0, region.y1 - region.y0);
+			ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+			paint(region);
+			ctx.restore();
+		}
+
+		function paint(region: Region) {
 			if (!ctx) return;
-			ctx.clearRect(0, 0, width, height);
 			computeGrid();
 
 			const isDark = darkQuery.matches;
 
-			// Base grid with baked vertical fade
+			// Base grid with baked vertical fade, traced one cell past the clipped region
+			const cell = GRID_SIZE * dpr;
 			ctx.beginPath();
-			traceLines(0, cols - 1, 0, rows - 1);
+			traceLines(
+				Math.max(0, Math.floor(region.x0 / cell) - 1),
+				Math.min(cols - 1, Math.ceil(region.x1 / cell) + 1),
+				Math.max(0, Math.floor(region.y0 / cell) - 1),
+				Math.min(rows - 1, Math.ceil(region.y1 / cell) + 1)
+			);
 			ctx.strokeStyle = baseStroke;
 			ctx.lineWidth = 1;
 			ctx.stroke();
 
 			if (!canAnimate()) return;
 
-			// Subtle localized highlight inside the hover / touch-hold well
-			if (strength > 0.01) {
-				const minCol = Math.max(0, Math.floor((gx - RADIUS) / GRID_SIZE));
-				const maxCol = Math.min(cols - 1, Math.ceil((gx + RADIUS) / GRID_SIZE));
-				const minRow = Math.max(0, Math.floor((gy - RADIUS) / GRID_SIZE));
-				const maxRow = Math.min(rows - 1, Math.ceil((gy + RADIUS) / GRID_SIZE));
-
-				if (maxCol > minCol && maxRow > minRow) {
-					const glowAlpha = (isDark ? 0.06 : 0.05) * strength;
-					const grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, RADIUS * 0.85);
-					const rgb = isDark ? '255, 255, 255' : '0, 0, 0';
-					grad.addColorStop(0, `rgba(${rgb}, ${glowAlpha.toFixed(3)})`);
-					grad.addColorStop(1, `rgba(${rgb}, 0)`);
-
-					ctx.beginPath();
-					traceLines(minCol, maxCol, minRow, maxRow);
-					ctx.strokeStyle = grad;
-					ctx.lineWidth = 1;
-					ctx.stroke();
-				}
-			}
-
 			// Brighter white/ink ring illuminating only the grid segments inside each ripple band
 			for (let i = 0; i < ripples.length; i++) {
 				const rip = ripples[i];
 				const outerR = rip.radius + rip.band;
 				const innerR = Math.max(0, rip.radius - rip.band);
-				const rawFade = Math.max(0, 1 - rip.radius / rip.maxRadius);
-				const fade = rip.mobile ? rawFade * rawFade : rawFade;
-				if (fade <= 0.005 || outerR <= 1) continue;
+				const fade = rippleFade(rip);
+				if (outerR <= 1) continue;
 
 				const maxAlpha = rip.mobile ? (isDark ? 0.22 : 0.16) : isDark ? 0.36 : 0.24;
 				const peakAlpha = maxAlpha * fade;
@@ -396,7 +448,7 @@
 
 			for (let i = ripples.length - 1; i >= 0; i--) {
 				ripples[i].radius += RIPPLE_SPEED * dt;
-				if (ripples[i].radius - ripples[i].band > ripples[i].maxRadius) {
+				if (rippleFade(ripples[i]) < RIPPLE_MIN_FADE) {
 					ripples.splice(i, 1);
 				}
 			}
@@ -435,6 +487,7 @@
 			const amp = mobile ? MOBILE_RIPPLE_AMP : RIPPLE_AMP;
 			const maxX = Math.max(x, width - x);
 			const maxY = Math.max(y, height - y);
+			if (ripples.length >= MAX_RIPPLES) ripples.shift();
 			ripples.push({
 				x,
 				y,
@@ -561,7 +614,7 @@
 				strength = 0;
 				targetStrength = 0;
 			}
-			draw();
+			draw(true);
 		}
 
 		resize();
